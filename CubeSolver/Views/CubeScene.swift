@@ -226,8 +226,12 @@ final class CubeSceneController: ObservableObject {
             dir = SCNVector3(0.3, -1, 0.45); up = SCNVector3(0, 0, 1)
         default:
             let n = CubeSceneController.normals[face]
-            let right = SCNVector3(n.z, 0, -n.x)
-            dir = SCNVector3(n.x + 0.3 * right.x, 0.45, n.z + 0.3 * right.z)
+            // Lệch nhẹ sang phải của mặt: right = (n.z, 0, -n.x)
+            let k: Float = 0.3
+            let dx: Float = n.x + k * n.z
+            let dz: Float = n.z - k * n.x
+            let dy: Float = 0.45
+            dir = SCNVector3(dx, dy, dz)
             up = SCNVector3(0, 1, 0)
         }
         moveCamera(direction: dir, up: up, animated: animated)
@@ -239,9 +243,12 @@ final class CubeSceneController: ObservableObject {
     }
 
     private func moveCamera(direction d: SCNVector3, up: SCNVector3, animated: Bool) {
-        let len = sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
-        let dist: Float = 8.4
-        let pos = SCNVector3(d.x / len * dist, d.y / len * dist, d.z / len * dist)
+        let sq: Float = d.x * d.x + d.y * d.y + d.z * d.z
+        let scale: Float = 8.4 / sq.squareRoot()
+        let px: Float = d.x * scale
+        let py: Float = d.y * scale
+        let pz: Float = d.z * scale
+        let pos = SCNVector3(px, py, pz)
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.6 : 0
         SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
