@@ -35,25 +35,25 @@ struct InputView: View {
     @State private var showScrambleInput = false
     @State private var scrambleText = ""
     @State private var showHelp = false
+    @State private var mode3D = false
+    @State private var focusFace = 2
+    @StateObject private var scene3D = CubeSceneController()
+
+    /// Thứ tự tự xoay khi nhập trên 3D: Trước, Phải, Sau, Trái, Trên, Dưới
+    private static let faceOrder = [2, 1, 5, 4, 0, 3]
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                guide
-                CubeNetView(facelets: $facelets, selectedColor: selectedColor)
-                    .padding(.horizontal, 8)
-                palette
-                if let msg = errorMessage {
-                    Text(msg)
-                        .font(.callout)
-                        .foregroundColor(.red)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
+        Group {
+            if mode3D {
+                // Không bọc trong ScrollView để thao tác vuốt xoay khối không bị cuộn trang
+                VStack(spacing: 12) { content }
+                    .padding(.vertical)
+            } else {
+                ScrollView {
+                    VStack(spacing: 16) { content }
+                        .padding(.vertical)
                 }
-                actionButtons
-                solveButton
             }
-            .padding(.vertical)
         }
         .navigationTitle("Giải Rubik")
         .toolbar {
@@ -70,10 +70,112 @@ struct InputView: View {
         }
     }
 
+    @ViewBuilder private var content: some View {
+        guide
+        Picker("Chế độ nhập", selection: $mode3D) {
+            Text("Lưới 2D").tag(false)
+            Text("Khối 3D").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+        if mode3D {
+            cube3D
+        } else {
+            CubeNetView(facelets: $facelets, selectedColor: selectedColor)
+                .padding(.horizontal, 8)
+        }
+        palette
+        if let msg = errorMessage {
+            Text(msg)
+                .font(.callout)
+                .foregroundColor(.red)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+        }
+        actionButtons
+        solveButton
+    }
+
+    // MARK: - Nhập trên khối 3D
+
+    private var cube3D: some View {
+        VStack(spacing: 8) {
+            CubeSceneView(controller: scene3D, facelets: facelets, onTapFacelet: tap3D)
+                .frame(minHeight: 200, maxHeight: .infinity)
+                .onAppear {
+                    focusFace = firstIncompleteFace(after: nil) ?? 2
+                    scene3D.showFace(focusFace, animated: false)
+                }
+            faceChips
+        }
+    }
+
+    /// Hàng nút chọn nhanh mặt cần xem
+    private var faceChips: some View {
+        HStack(spacing: 8) {
+            ForEach(Self.faceOrder, id: \.self) { f in
+                Button {
+                    focusFace = f
+                    scene3D.showFace(f)
+                } label: {
+                    HStack(spacing: 3) {
+                        Circle().fill(CubeColors.swiftUI(f)).frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(Color.black.opacity(0.3), lineWidth: 0.5))
+                        Text(Face(rawValue: f)!.letter).font(.caption.bold())
+                        if isFaceComplete(f) {
+                            Image(systemName: "checkmark").font(.caption2)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule().fill(focusFace == f ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.12))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func tap3D(_ i: Int) {
+        let face = i / 9
+        guard i % 9 != 4 else { return } // ô tâm cố định
+        let wasComplete = isFaceComplete(face)
+        facelets[i] = selectedColor
+        errorMessage = nil
+        focusFace = face
+        // Vừa tô xong mặt này → tự xoay sang mặt kế tiếp chưa tô xong
+        if !wasComplete && isFaceComplete(face) {
+            if let next = firstIncompleteFace(after: face) {
+                focusFace = next
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scene3D.showFace(next) }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scene3D.showOverview() }
+            }
+        }
+    }
+
+    private func isFaceComplete(_ face: Int) -> Bool {
+        (0..<9).allSatisfy { facelets[face * 9 + $0] >= 0 }
+    }
+
+    /// Mặt chưa tô xong đầu tiên theo thứ tự xoay, bắt đầu sau mặt `face`
+    private func firstIncompleteFace(after face: Int?) -> Int? {
+        let order = Self.faceOrder
+        let start = face.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        for k in 0..<order.count {
+            let f = order[(start + k) % order.count]
+            if !isFaceComplete(f) { return f }
+        }
+        return nil
+    }
+
     private var guide: some View {
         VStack(spacing: 4) {
             Text("Cầm khối: tâm **Trắng** ở trên, tâm **Xanh lá** hướng về bạn.")
-            Text("Chọn màu bên dưới rồi chạm vào các ô để tô.")
+            Text(mode3D
+                 ? "Chọn màu rồi chạm vào ô trên khối 3D. Tô xong một mặt, khối tự xoay sang mặt tiếp theo. Vuốt để xoay tự do."
+                 : "Chọn màu bên dưới rồi chạm vào các ô để tô.")
                 .foregroundColor(.secondary)
         }
         .font(.footnote)
@@ -314,6 +416,7 @@ struct HelpView: View {
                     Text("Thêm 2 (VD: U2): xoay 180°.")
                 }
                 Section("Mẹo") {
+                    Text("Chế độ Khối 3D: chạm vào ô trên khối để tô màu đang chọn. Tô đủ 9 ô một mặt thì khối tự xoay sang mặt kế tiếp (Trước → Phải → Sau → Trái → Trên → Dưới). Có thể bấm F R B L U D để nhảy tới mặt bất kỳ.")
                     Text("Ở màn hình lời giải, kéo trên khối 3D để xoay góc nhìn. Luôn giữ khối thật đúng hướng như lúc nhập màu khi làm theo.")
                 }
             }
