@@ -213,3 +213,132 @@ enum MoveNotation {
         return result
     }
 }
+
+// MARK: - Gợi ý màu hợp lệ khi nhập
+
+/// Xác định những màu có thể đặt vào một ô mà không mâu thuẫn với các ô đã tô:
+/// không quá 9 ô mỗi màu, mỗi mảnh góc/cạnh phải là mảnh có thật (đúng thứ tự màu),
+/// không mảnh nào xuất hiện hai lần, và tổng hướng xoay góc/lật cạnh phải hợp lệ.
+enum ColorAdvisor {
+    private struct Cand { let piece: Int; let ori: Int }
+
+    private struct GroupResult {
+        let ok: Bool
+        /// Mảnh tại từng vị trí, chỉ có khi mọi vị trí đã xác định
+        let perm: [Int]?
+    }
+
+    /// Các màu được phép đặt vào ô `index`
+    static func allowedColors(at index: Int, in f: [Int]) -> Set<Int> {
+        guard index >= 0, index < f.count else { return [] }
+        if index % 9 == 4 { return [f[index]] }
+        var base = f
+        base[index] = -1
+        // Nếu bản thân phần còn lại đã mâu thuẫn thì chỉ kiểm tra cục bộ để không khoá hết màu
+        let strict = isConsistent(base)
+        var result = Set<Int>()
+        for c in 0..<6 {
+            var t = base
+            t[index] = c
+            let ok = strict ? isConsistent(t) : locallyConsistent(t, index: index)
+            if ok { result.insert(c) }
+        }
+        return result
+    }
+
+    static func isConsistent(_ f: [Int]) -> Bool {
+        var counts = [Int](repeating: 0, count: 6)
+        for c in f where c >= 0 && c < 6 { counts[c] += 1 }
+        if counts.contains(where: { $0 > 9 }) { return false }
+
+        let corners = analyze(f, slots: FaceletMap.cornerFacelet, colors: FaceletMap.cornerColor, mod: 3)
+        if !corners.ok { return false }
+        let edges = analyze(f, slots: FaceletMap.edgeFacelet, colors: FaceletMap.edgeColor, mod: 2)
+        if !edges.ok { return false }
+        if let cp = corners.perm, let ep = edges.perm {
+            var c = CubieCube()
+            c.cp = cp
+            c.ep = ep
+            if c.cornerParity != c.edgeParity { return false }
+        }
+        return true
+    }
+
+    private static func locallyConsistent(_ f: [Int], index: Int) -> Bool {
+        let c = f[index]
+        if f.filter({ $0 == c }).count > 9 { return false }
+        if let s = FaceletMap.cornerFacelet.first(where: { $0.contains(index) }) {
+            return !candidates(f, stickers: s, colors: FaceletMap.cornerColor, mod: 3).isEmpty
+        }
+        if let s = FaceletMap.edgeFacelet.first(where: { $0.contains(index) }) {
+            return !candidates(f, stickers: s, colors: FaceletMap.edgeColor, mod: 2).isEmpty
+        }
+        return true
+    }
+
+    /// Các (mảnh, hướng) khớp với màu đã tô tại một vị trí.
+    /// Quy ước hướng giống CubeState: ô thứ p mang màu colors[piece][(p - ori) mod n].
+    private static func candidates(_ f: [Int], stickers: [Int], colors: [[Int]], mod: Int) -> [Cand] {
+        var out: [Cand] = []
+        for j in 0..<colors.count {
+            for o in 0..<mod {
+                var match = true
+                for p in 0..<mod {
+                    let v = f[stickers[p]]
+                    if v >= 0 && v != colors[j][(p - o + mod) % mod] { match = false; break }
+                }
+                if match { out.append(Cand(piece: j, ori: o)) }
+            }
+        }
+        return out
+    }
+
+    private static func analyze(_ f: [Int], slots: [[Int]], colors: [[Int]], mod: Int) -> GroupResult {
+        let n = slots.count
+        var cands: [[Cand]] = []
+        for s in slots {
+            let c = candidates(f, stickers: s, colors: colors, mod: mod)
+            if c.isEmpty { return GroupResult(ok: false, perm: nil) }
+            cands.append(c)
+        }
+
+        // Mỗi vị trí phải nhận một mảnh khác nhau → cần có ghép cặp hoàn hảo
+        let adj: [[Int]] = cands.map { Array(Set($0.map { $0.piece })) }
+        if !hasPerfectMatching(adj, size: n) { return GroupResult(ok: false, perm: nil) }
+
+        // Tổng hướng xoay/lật phải chia hết cho mod
+        let determined = (0..<n).filter { cands[$0].count == 1 }
+        var oriSum = 0
+        for s in determined { oriSum += cands[s][0].ori }
+        if determined.count == n {
+            if oriSum % mod != 0 { return GroupResult(ok: false, perm: nil) }
+            return GroupResult(ok: true, perm: cands.map { $0[0].piece })
+        }
+        if determined.count == n - 1, let last = (0..<n).first(where: { cands[$0].count != 1 }) {
+            let used = Set(determined.map { cands[$0][0].piece })
+            let ok = cands[last].contains { !used.contains($0.piece) && (oriSum + $0.ori) % mod == 0 }
+            if !ok { return GroupResult(ok: false, perm: nil) }
+        }
+        return GroupResult(ok: true, perm: nil)
+    }
+
+    /// Thuật toán Kuhn tìm ghép cặp vị trí → mảnh
+    private static func hasPerfectMatching(_ adj: [[Int]], size: Int) -> Bool {
+        var matchOfPiece = [Int](repeating: -1, count: size)
+        func tryAssign(_ slot: Int, _ seen: inout [Bool]) -> Bool {
+            for p in adj[slot] where !seen[p] {
+                seen[p] = true
+                if matchOfPiece[p] < 0 || tryAssign(matchOfPiece[p], &seen) {
+                    matchOfPiece[p] = slot
+                    return true
+                }
+            }
+            return false
+        }
+        for s in 0..<size {
+            var seen = [Bool](repeating: false, count: size)
+            if !tryAssign(s, &seen) { return false }
+        }
+        return true
+    }
+}

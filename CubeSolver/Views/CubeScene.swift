@@ -29,7 +29,12 @@ final class CubeSceneController: ObservableObject {
     private var cubies: [SCNNode] = []
     /// Vật liệu của từng ô dán theo chỉ số facelet (chỉ đúng khi khối chưa bị xoay mặt — dùng cho màn hình nhập)
     private var stickerMaterials: [Int: SCNMaterial] = [:]
+    private var stickerNodes: [Int: SCNNode] = [:]
+    private var highlighted: Int?
     private(set) var isAnimating = false
+    /// SCNView đang hiển thị. Khi bật allowsCameraControl, SceneKit có thể thay pointOfView
+    /// bằng camera riêng sau khi người dùng vuốt, nên phải điều khiển camera qua view này.
+    weak var view: SCNView?
 
     // Pháp tuyến hướng ra ngoài của mỗi mặt U R F D L B
     private static let normals: [SCNVector3] = [
@@ -70,6 +75,8 @@ final class CubeSceneController: ObservableObject {
         for c in cubies { c.removeFromParentNode() }
         cubies.removeAll()
         stickerMaterials.removeAll()
+        stickerNodes.removeAll()
+        highlighted = nil
         isAnimating = false
 
         let bodyMaterial = SCNMaterial()
@@ -93,6 +100,7 @@ final class CubeSceneController: ObservableObject {
                         let s = CubeSceneController.sticker(face: face, color: f[idx])
                         s.name = "s\(idx)"
                         stickerMaterials[idx] = s.geometry?.firstMaterial
+                        stickerNodes[idx] = s
                         node.addChildNode(s)
                     }
                     root.addChildNode(node)
@@ -194,8 +202,15 @@ final class CubeSceneController: ObservableObject {
     }
 
     func resetCamera() {
-        cameraNode.position = SCNVector3(4.2, 4.0, 6.2)
-        cameraNode.look(at: SCNVector3(0, 0, 0))
+        let node = activeCamera()
+        node.position = SCNVector3(4.2, 4.0, 6.2)
+        node.look(at: SCNVector3(0, 0, 0))
+    }
+
+    /// Camera thực sự đang dùng để hiển thị
+    private func activeCamera() -> SCNNode {
+        view?.defaultCameraController.stopInertia()
+        return view?.pointOfView ?? cameraNode
     }
 
     // MARK: - Nhập màu trên khối 3D
@@ -206,6 +221,24 @@ final class CubeSceneController: ObservableObject {
             let c = f[i]
             m.diffuse.contents = c >= 0 && c < 6 ? CubeColors.ui[c] : CubeColors.unset
         }
+    }
+
+    /// Làm nổi bật ô đang chọn (nhấp nháy co giãn), nil để bỏ
+    func highlight(_ index: Int?) {
+        guard index != highlighted else { return }
+        if let old = highlighted, let n = stickerNodes[old] {
+            n.removeAction(forKey: "pulse")
+            n.scale = SCNVector3(1, 1, 1)
+            n.geometry?.firstMaterial?.emission.contents = UIColor.black
+        }
+        highlighted = index
+        guard let i = index, let n = stickerNodes[i] else { return }
+        n.geometry?.firstMaterial?.emission.contents = UIColor(white: 0.25, alpha: 1)
+        let shrink = SCNAction.scale(to: 0.7, duration: 0.45)
+        shrink.timingMode = .easeInEaseOut
+        let grow = SCNAction.scale(to: 1.0, duration: 0.45)
+        grow.timingMode = .easeInEaseOut
+        n.runAction(.repeatForever(.sequence([shrink, grow])), forKey: "pulse")
     }
 
     /// Chỉ số facelet của ô dán tại điểm chạm, nil nếu không trúng ô nào
@@ -249,11 +282,12 @@ final class CubeSceneController: ObservableObject {
         let py: Float = d.y * scale
         let pz: Float = d.z * scale
         let pos = SCNVector3(px, py, pz)
+        let node = activeCamera()
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.6 : 0
         SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cameraNode.position = pos
-        cameraNode.look(at: SCNVector3(0, 0, 0), up: up, localFront: SCNVector3(0, 0, -1))
+        node.position = pos
+        node.look(at: SCNVector3(0, 0, 0), up: up, localFront: SCNVector3(0, 0, -1))
         SCNTransaction.commit()
     }
 }
@@ -264,6 +298,8 @@ struct CubeSceneView: UIViewRepresentable {
     var facelets: [Int]? = nil
     /// Nếu có: gọi khi người dùng chạm vào một ô dán
     var onTapFacelet: ((Int) -> Void)? = nil
+    /// Ô đang chọn để nhập màu (được làm nổi bật)
+    var activeFacelet: Int? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -272,6 +308,8 @@ struct CubeSceneView: UIViewRepresentable {
         v.scene = controller.scene
         v.pointOfView = controller.cameraNode
         v.allowsCameraControl = true
+        v.defaultCameraController.target = SCNVector3(0, 0, 0)
+        controller.view = v
         v.backgroundColor = .clear
         v.antialiasingMode = .multisampling4X
         v.rendersContinuously = false
@@ -289,7 +327,11 @@ struct CubeSceneView: UIViewRepresentable {
 
     func updateUIView(_ uiView: SCNView, context: Context) {
         context.coordinator.parent = self
-        if let f = facelets { controller.setColors(f) }
+        controller.view = uiView
+        if let f = facelets {
+            controller.setColors(f)
+            controller.highlight(activeFacelet)
+        }
     }
 
     final class Coordinator: NSObject {
